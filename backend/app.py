@@ -18,6 +18,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -54,6 +55,8 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+# Plotly 4,5 MB; sıkıştırınca yaklaşık üçte bire iner
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
 
 
 class QueryIn(BaseModel):
@@ -116,7 +119,17 @@ def analyze_trend(body: TrendIn):
     return tools.analyze_trend(DB_PATH, **body.model_dump())
 
 
+class OnbellekliDosyalar(StaticFiles):
+    """vendor/ dosyaları sürümlü ve değişmez: uzun süre saklanır. Diğerleri her açılışta doğrulanır."""
+
+    async def get_response(self, path, scope):
+        r = await super().get_response(path, scope)
+        vendor = path.replace("\\", "/").startswith("vendor/")
+        r.headers["Cache-Control"] = "public, max-age=2592000" if vendor and r.status_code in (200, 304) else "no-cache"
+        return r
+
+
 # Ön yüz aynı sunucudan servis edilir (aynı köken: tarayıcı araç çağrılarında CORS gerekmez)
 _FRONTEND = KOK / "frontend"
 if _FRONTEND.exists():
-    app.mount("/", StaticFiles(directory=_FRONTEND, html=True), name="frontend")
+    app.mount("/", OnbellekliDosyalar(directory=_FRONTEND, html=True), name="frontend")

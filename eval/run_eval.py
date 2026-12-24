@@ -146,7 +146,10 @@ async def main(ids: list[int] | None, devam: bool = False):
 
     # Her sorudan sonra ara kayıt: yarıda kesilirse --devam ile kalan sorulardan sürdürülür
     sonuclar = json.loads(ARA_KAYIT.read_text(encoding="utf-8")) if devam and ARA_KAYIT.exists() else []
+    # Bağlantı hatasıyla (ör. kredi bitince) düşen sorular bitmiş sayılmaz, --devam onları yeniden sorar
+    sonuclar = [r for r in sonuclar if not r.get("hata")]
     bitenler = {r["id"] for r in sonuclar}
+    ardisik_hata = 0
     if bitenler:
         print(f"{len(bitenler)} soru daha önce tamamlanmış, kalanlarla devam ediliyor.\n")
     for s in sorular:
@@ -162,6 +165,10 @@ async def main(ids: list[int] | None, devam: bool = False):
         sonuclar.append(r)
         ARA_KAYIT.write_text(json.dumps(sonuclar, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[{'✓' if r['dogru'] else '✗'}] {s['id']:>2}. {s['soru']}\n     beklenen: {bicimle(beklenen)}\n     cevap:    {r['cevap'] or r.get('hata')}\n")
+        ardisik_hata = ardisik_hata + 1 if r.get("hata") else 0
+        if ardisik_hata >= 3:
+            print("Üst üste 3 bağlantı hatası: durduruldu. Kredi ve bağlantıyı kontrol edip --devam ile sürdür.")
+            return
         await asyncio.sleep(1)
 
     sonuclar.sort(key=lambda r: r["id"])

@@ -8,6 +8,7 @@ döner ki ajan hatayı okuyup sorgusunu düzeltebilsin.
 from __future__ import annotations
 
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 
 from .charts import grafik_oner
@@ -31,8 +32,30 @@ ORNEK_DEGER_KOLONLARI = [
 ]
 
 
+AYLAR = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+
+
+def ay_adi(ay: str) -> str:
+    """'2026-10' -> 'Ekim 2026'"""
+    return f"{AYLAR[int(ay[5:7]) - 1]} {ay[:4]}"
+
+
+def surum(db_path: Path) -> int:
+    """Önbellek anahtarı: veritabanı yeniden üretilince değişir."""
+    p = Path(db_path)
+    return p.stat().st_mtime_ns if p.exists() else 0
+
+
 def get_schema(db_path: Path) -> dict:
-    con = baglan(db_path)
+    try:
+        return _sema(str(db_path), surum(db_path))
+    except SQLGuardError as e:
+        return {"ok": False, "error": str(e)}
+
+
+@lru_cache(maxsize=4)
+def _sema(db_path: str, _surum: int) -> dict:
+    con = baglan(Path(db_path))
     try:
         tablolar = []
         for (ad,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY rowid"):
@@ -106,6 +129,8 @@ METRIKLER = {
                        " / SUM(CASE WHEN s.teslim_tarihi IS NOT NULL THEN 1.0 / kn.n END)"),
     "ort_sepet": ("Ortalama sepet (TL)", "SUM(k.tutar_tl) / COUNT(DISTINCT s.siparis_id)"),
 }
+# Dönem uzunlukları bundan fazla farklıysa toplamlar değil günlük ortalamalar karşılaştırılır
+UZUNLUK_FARKI = 0.2
 ORAN_METRIKLERI = {"iade_orani", "ort_teslim_gun", "ort_sepet"}
 MIN_KALEM = 30
 BOYUTLAR = {
@@ -115,11 +140,12 @@ BOYUTLAR = {
     "kargo_firmasi": "s.kargo_firmasi",
     "marka": "u.marka",
 }
+_KN = ("JOIN (SELECT siparis_id, COUNT(*) AS n FROM siparis_kalemleri GROUP BY siparis_id) kn"
+       " ON kn.siparis_id = s.siparis_id\n")
 _FROM = """
 FROM siparisler s
 JOIN siparis_kalemleri k ON k.siparis_id = s.siparis_id
-JOIN (SELECT siparis_id, COUNT(*) AS n FROM siparis_kalemleri GROUP BY siparis_id) kn ON kn.siparis_id = s.siparis_id
-JOIN urunler u ON u.urun_id = k.urun_id
+{kn}JOIN urunler u ON u.urun_id = k.urun_id
 JOIN kategoriler c ON c.kategori_id = u.kategori_id
 LEFT JOIN iadeler i ON i.kalem_id = k.kalem_id
 WHERE s.durum != 'İptal Edildi' AND s.siparis_tarihi BETWEEN ? AND ?
@@ -161,17 +187,18 @@ def analyze_trend(db_path: Path, metric: str, donem_a_bas: str, donem_a_bit: str
         for ad, (bas, bit) in (("A", a), ("B", b)):
             if bas > bit:
                 raise SQLGuardError(f"Dönem {ad} başlangıcı ({bas}) bitişinden ({bit}) sonra olamaz.")
+        con = baglan(db_path)
     except SQLGuardError as e:
         return {"ok": False, "error": str(e)}
 
     etiket, ifade = METRIKLER[metric]
-    con = baglan(db_path)
+    kaynak = _FROM.replace("{kn}", _KN if "kn.n" in ifade else "")  # pahalı alt sorgu yalnızca gerektiğinde
     try:
         def toplam(d):
-            return con.execute(f"SELECT {ifade} {_FROM}", d).fetchone()[0]
+            return con.execute(f"SELECT {ifade} {kaynak}", d).fetchone()[0]
 
         def kirilim(boyut_ifade, d):
-            q = f"SELECT {boyut_ifade} AS grup, {ifade} AS deger, COUNT(k.kalem_id) AS n {_FROM} GROUP BY 1"
+            q = f"SELECT {boyut_ifade} AS grup, {ifade} AS deger, COUNT(k.kalem_id) AS n {kaynak} GROUP BY 1"
             return {g: (v, n) for g, v, n in con.execute(q, d)}
 
         ta, tb = toplam(a), toplam(b)
@@ -231,6 +258,13 @@ def analyze_trend(db_path: Path, metric: str, donem_a_bas: str, donem_a_bit: str
         "en_belirgin_kirilim": ozet,
         "kirilimlar": kirilimlar,
     }
+    ga, gb = sonuc["donem_a"].get("gunluk_ortalama"), sonuc["donem_b"].get("gunluk_ortalama")
+    na, nb = sonuc["donem_a"]["gun_sayisi"], sonuc["donem_b"]["gun_sayisi"]
+    if ga and gb is not None and abs(na - nb) > UZUNLUK_FARKI * max(na, nb):
+        # 23 gün ile 7 günün toplamını karşılaştırmak yanıltır: Black Friday "düşüş" gibi görünür
+        sonuc["gunluk_degisim_yuzde"] = _yuvarla((gb - ga) / ga * 100)
+        sonuc["uzunluk_notu"] = (f"Dönemler farklı uzunlukta ({na} ve {nb} gün). degisim_yuzde toplamları karşılaştırır ve yanıltıcıdır; "
+                                 "kullanıcıya gunluk_degisim_yuzde değerini söyle.")
     bos = [ad for ad, deger in (("A", ta), ("B", tb)) if deger is None]
     if bos:
         sonuc["uyari"] = (f"Dönem {' ve '.join(bos)} için veri yok. "

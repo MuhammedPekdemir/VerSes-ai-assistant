@@ -169,3 +169,49 @@ def test_teslim_suresi_siparis_basina_hesaplanir():
 def test_ciro_kargo_haric_etiketlenir():
     r = tools.analyze_trend(DB, "ciro", "2026-05-01", "2026-05-31", "2026-06-01", "2026-06-30", dimension="kategori")
     assert "kargo hariç" in r["metrik_etiketi"] and "not" in r
+
+
+# --- Beklenmedik girdiler sunucuyu düşürmez ---------------------------------------
+@pytest.mark.parametrize("sql", [
+    "SELECT 'kapanmamis",                       # TokenError
+    "SELECT " + "(" * 400 + "1" + ")" * 400,    # RecursionError
+    "SELECT hex(zeroblob(3000000))",            # dev hücre
+    "SELECT length(replace(hex(zeroblob(200000000)), '0', 'ab'))",
+])
+def test_bozuk_ve_dev_sorgular_okunur_hata_doner(sql):
+    r = TestClient(app).post("/tools/run_query", json={"sql": sql})
+    assert r.status_code == 200 and r.json()["ok"] is False and r.json()["error"]
+
+
+def test_json_olamayan_degerler():
+    r = TestClient(app).post("/tools/run_query", json={"sql": "SELECT x'ff' AS b, 1e999 AS s"})
+    assert r.status_code == 200 and r.json()["rows"] == [["<ikili veri, 1 bayt>", None]]
+
+
+def test_noktali_virgulden_sonraki_yorum_gecer():
+    assert tools.run_query(DB, "SELECT 1 AS n; -- not")["rows"] == [[1]]
+
+
+def test_veritabani_yoksa_okunur_hata(tmp_path):
+    yok = tmp_path / "yok.db"
+    assert "bulunamadı" in tools.get_schema(yok)["error"]
+    assert "bulunamadı" in tools.run_query(yok, "SELECT 1")["error"]
+    assert tools.analyze_trend(yok, "ciro", "2026-04-01", "2026-04-30", "2026-05-01", "2026-05-31")["ok"] is False
+
+
+def test_farkli_uzunluktaki_donemler_gunluk_karsilastirilir():
+    r = tools.analyze_trend(DB, "siparis_sayisi", "2025-11-01", "2025-11-23", "2025-11-24", "2025-11-30")
+    assert r["degisim_yuzde"] < 0 < r["gunluk_degisim_yuzde"]
+    r = tools.analyze_trend(DB, "ciro", "2026-02-01", "2026-02-28", "2026-03-01", "2026-03-31")
+    assert "gunluk_degisim_yuzde" not in r
+
+
+def test_grafik_yil_ve_farkli_olcegi_cizmez():
+    assert grafik_oner(["yil", "ciro"], [[2025, 5.0], [2026, 7.0]]) == {"type": "bar", "x": "yil", "y": ["ciro"]}
+    assert grafik_oner(["sehir", "ciro", "siparis"], [["A", 900000.0, 12], ["B", 800000.0, 9]])["y"] == ["ciro"]
+
+
+def test_vendor_dosyalari_sikistirilir_ve_saklanir():
+    r = TestClient(app).get("/vendor/plotly-2.35.2.min.js", headers={"accept-encoding": "gzip"})
+    assert r.headers["content-encoding"] == "gzip" and "max-age" in r.headers["cache-control"]
+    assert TestClient(app).get("/").headers["cache-control"] == "no-cache"

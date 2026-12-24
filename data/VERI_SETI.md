@@ -34,7 +34,7 @@ Tarihler `YYYY-MM-DD` formatında metin olarak tutulur, tutarların hepsi TL'dir
 | # | Olay | Dönem | Verideki etkisi |
 |---|---|---|---|
 | 1 | Black Friday | 24-30 Kasım 2025 | Günde 159 sipariş (kasımın geri kalanında 56, yaklaşık 2,8 kat). Ortalama indirim %27 (normalde %3). Bu haftada 1.113 sipariş var. |
-| 2 | İzmir kargo krizi | Mart 2026 | İzmir'de ortalama teslim süresi 6,3 gün (diğer aylarda yaklaşık 2). İzmir'de iade oranı %24,6 (normalde %4-8), iade nedenlerinde "Geç teslimat" öne çıkıyor. |
-| 3 | Elektronik düşüşü | Haziran-Temmuz 2026 | Elektronik satış adedi geçen yılın aynı dönemine göre %39,5, nisan-mayısa göre %43,6 düşük. Toplam ciro mayıstan hazirana 8,4 milyon TL'den 7,6 milyon TL'ye iniyor. Ağustosta toparlanıyor. |
+| 2 | İzmir kargo krizi | Mart 2026 | İzmir'de ortalama teslim süresi 5,8 gün (diğer aylarda yaklaşık 2). İzmir'de iade oranı %25,0 (normalde %4-8), iade nedenlerinde "Geç teslimat" öne çıkıyor. |
+| 3 | Elektronik düşüşü | Haziran-Temmuz 2026 | Elektronik satış adedi geçen yılın aynı dönemine göre %39,5, nisan-mayısa göre %43,6 düşük. Toplam ciro mayıstan hazirana 8,3 milyon TL'den 7,4 milyon TL'ye iniyor. Ağustosta toparlanıyor. |
 
 Ajana "Haziranda satışlar neden düştü?" diye sorulduğunda beklenen cevap: düşüş Elektronik kategorisinden geliyor.
