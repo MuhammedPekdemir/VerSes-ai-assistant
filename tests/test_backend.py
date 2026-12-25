@@ -211,6 +211,41 @@ def test_grafik_yil_ve_farkli_olcegi_cizmez():
     assert grafik_oner(["sehir", "ciro", "siparis"], [["A", 900000.0, 12], ["B", 800000.0, 9]])["y"] == ["ciro"]
 
 
+# --- Hazır cevaplar -----------------------------------------------------------------
+def test_sayfadaki_tum_ornek_sorular_ajansiz_cevaplanir():
+    import html
+    import re
+    sayfa = (Path(__file__).resolve().parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+    sorular = [html.unescape(s) for s in re.findall(r'<button class="(?:ask|chip)" type="button">(.+?)</button>', sayfa)]
+    assert len(sorular) >= 15
+    c = TestClient(app)
+    for s in sorular:
+        r = c.post("/api/hazir", json={"soru": s}).json()
+        assert r["ok"], s
+        assert r["cevap"] and (r.get("trend") or r["sonuc"]["rows"]), s
+
+
+def test_hazir_sorularin_tumu_ve_onerileri_gecerli():
+    from backend import hazir
+    for h in hazir.SORULAR:
+        r = hazir.cevapla(DB, h.soru)
+        assert r["ok"] and len(r["devam"]) == len(set(r["devam"])) and h.soru not in r["devam"]
+
+
+def test_hazir_cevap_dogrudan_sorguyla_ayni():
+    import sqlite3
+    con = sqlite3.connect(DB)
+    n = con.execute("SELECT COUNT(*) FROM siparisler WHERE sehir = 'İstanbul'").fetchone()[0]
+    con.close()
+    from backend import hazir
+    assert hazir.sayi(n) in hazir.cevapla(DB, "en çok SİPARİŞ hangi şehirden geliyor")["cevap"]
+
+
+def test_taninmayan_soruya_sayi_uydurulmaz():
+    r = TestClient(app).post("/api/hazir", json={"soru": "Eylül cirosu ne kadardı?"}).json()
+    assert r["ok"] is False and "cevap" not in r and len(r["oneriler"]) == 3
+
+
 def test_vendor_dosyalari_sikistirilir_ve_saklanir():
     r = TestClient(app).get("/vendor/plotly-2.35.2.min.js", headers={"accept-encoding": "gzip"})
     assert r.headers["content-encoding"] == "gzip" and "max-age" in r.headers["cache-control"]

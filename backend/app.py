@@ -22,7 +22,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import tools
+from . import hazir, tools
 
 KOK = Path(__file__).resolve().parent.parent
 
@@ -61,6 +61,10 @@ app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
 
 class QueryIn(BaseModel):
     sql: str = Field(..., description="Tek bir SELECT veya WITH ... SELECT sorgusu (SQLite).")
+
+
+class SoruIn(BaseModel):
+    soru: str = Field(..., max_length=500, description="Kullanıcının sorusu")
 
 
 class TrendIn(BaseModel):
@@ -117,6 +121,15 @@ def run_query(body: QueryIn):
 @app.post("/tools/analyze_trend")
 def analyze_trend(body: TrendIn):
     return tools.analyze_trend(DB_PATH, **body.model_dump())
+
+
+@app.post("/api/hazir")
+def hazir_cevap(body: SoruIn):
+    """Örnek soruları ajansız cevaplar. Tanımadığı soruda ok: false ve benzer sorular döner."""
+    try:
+        return hazir.cevapla(DB_PATH, body.soru)
+    except tools.SQLGuardError as e:
+        return {"ok": False, "error": str(e), "oneriler": []}
 
 
 class OnbellekliDosyalar(StaticFiles):

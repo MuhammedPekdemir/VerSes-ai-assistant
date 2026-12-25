@@ -283,6 +283,16 @@ a { color: inherit; }
 .result-btn .go { font-size: 13px; color: var(--muted); white-space: nowrap; }
 .result-btn.active .go { color: var(--accent); }
 
+/* cevabın altındaki sıradaki sorular */
+.suggests { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.suggests p { flex-basis: 100%; font-size: 13px; color: var(--muted); }
+.suggest {
+  padding: 7px 12px; border: 1px solid var(--rule-strong); border-radius: 10px; background: var(--surface);
+  color: var(--ink-2); font-size: 14px; line-height: 1.4; text-align: left; transition: border-color .15s, color .15s;
+}
+.suggest:hover { border-color: var(--ink); color: var(--ink); }
+.suggest.retry { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+
 .composer { width: min(640px, 100%); margin: 0 auto; padding: 8px 28px 20px; }
 .stage {
   display: flex; align-items: center; gap: 8px; min-height: 22px; margin-bottom: 10px;
@@ -434,7 +444,14 @@ pre {
   font: 400 13px/1.6 var(--mono); overflow: auto; white-space: pre-wrap; color: var(--ink);
 }
 
-.card-foot { margin: 0 -24px; padding: 11px 24px 12px; border-top: 1px solid var(--rule); }
+.card-foot {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px;
+  margin: 0 -24px; padding: 11px 24px 12px; border-top: 1px solid var(--rule);
+}
+.card-actions { display: flex; gap: 16px; margin-left: auto; }
+.link-btn { padding: 4px 0; border: 0; background: none; color: var(--ink-2); font-size: 13px; font-weight: 500; }
+.link-btn:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
+.chart-wait { margin: auto; font-size: 14px; color: var(--muted); }
 .meta { font: 400 12px/1.4 var(--mono); color: var(--muted); }
 
 /* ============================================================ dar ekran */

@@ -12,6 +12,19 @@ async function loadSdk() {
   throw new Error("ElevenLabs istemcisi yüklenemedi. İnternet bağlantını kontrol et; sayfayı yenileyip tekrar dene.");
 }
 
+// Plotly 4,5 MB: giriş sayfasını yavaşlatmasın diye analiz ekranı açılınca yüklenir
+let plotlyYukleme = null;
+function loadPlotly() {
+  if (window.Plotly) return Promise.resolve();
+  return (plotlyYukleme ??= new Promise((ok, hata) => {
+    const s = document.createElement("script");
+    s.src = "vendor/plotly-2.35.2.min.js";
+    s.onload = () => ok();
+    s.onerror = () => { plotlyYukleme = null; s.remove(); hata(new Error("Grafik kütüphanesi yüklenemedi.")); };
+    document.head.append(s);
+  }));
+}
+
 const $ = (id) => document.getElementById(id);
 const ui = {
   status: $("status"), mic: $("mic"), transcript: $("transcript"), chatBody: document.querySelector(".chat-body"),
@@ -24,6 +37,7 @@ const ui = {
   panel: $("panel"), panelHome: $("panel-home"), panelEmpty: $("panel-empty"), panelBody: $("panel-body"),
   panelClose: $("panel-close"), history: $("history"), panelCount: $("panel-count"),
   prevResult: $("prev-result"), nextResult: $("next-result"), summary: $("summary"), cardQ: $("card-q"),
+  newChat: $("new-chat"), csvBtn: $("dl-csv"), pngBtn: $("dl-png"),
   heroBars: $("hero-bars"), heroNote: $("hero-note"),
 };
 
@@ -76,8 +90,9 @@ const shortDate = (v) => (isMonth(v) ? `${AYLAR[+v.slice(5, 7) - 1]} ${v.slice(2
 // -12.33 → "−%12,33": Türkçede yüzde işareti sayıdan önce gelir
 const pct = (v) => (v == null ? "hesaplanamadı" : `${v < 0 ? "−" : v > 0 ? "+" : ""}%${nf.format(Math.abs(v))}`);
 // ciro_tl → "Ciro", ort_teslim_gun → "Ort teslim gun": KPI etiketinde ham kolon adı yerine
+const TR_KELIME = { gun: "gün", siparis: "sipariş", musteri: "müşteri", sayisi: "sayısı", urun: "ürün", orani: "oranı", yuzde: "(%)", satis: "satış", iade: "iade", sehir: "şehir", odeme: "ödeme", turu: "türü", suresi: "süresi", yil: "yıl", baslangic: "başlangıcı", tutari: "tutarı" };
 const prettyCol = (c) => {
-  const t = String(c).replace(/_tl$/i, "").replace(/_/g, " ").trim();
+  const t = String(c).replace(/_tl$/i, "").split("_").map((k) => TR_KELIME[k.toLowerCase()] || k).join(" ").trim();
   return t ? t.charAt(0).toLocaleUpperCase("tr") + t.slice(1) : String(c);
 };
 // Ajan SQL'i tek satır yazınca okunur olsun diye ana anahtar kelimelerden önce satır kır (tırnak içi hariç)
@@ -116,6 +131,7 @@ function idleText() {
 }
 function setStage(s) {
   stage = s;
+  if (waiting) armWaiting(); // ajandan ses geldi: zaman aşımını baştan say
   document.body.dataset.stage = s;
   const [b, t] = STAGE_TEXT[s] || idleText();
   ui.stage.innerHTML = `<b>${b}</b><span>${t}</span>`;
@@ -129,6 +145,8 @@ let lastQuestion = ""; // sonuç kartında hangi soruya cevap olduğunu gösterm
 let lastAi = null; // sözü kesilirse işaretlemek için son ajan mesajı
 function addMsg(role, text) {
   ui.transcript.querySelector(".hint")?.remove();
+  ui.newChat.hidden = false;
+  if (role === "user") ui.transcript.querySelector(".suggests")?.remove();
   if (role === "user") {
     headline = null; // yeni soru: önceki sorunun toplamı yeni grafiğe karışmasın
     lastQuestion = String(text).trim();
@@ -144,8 +162,9 @@ function addMsg(role, text) {
 
 async function api(path, body) {
   try {
-    const res = await fetch(path, body === undefined ? {} : {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    const signal = AbortSignal.timeout?.(20000); // sunucu takılırsa ekran sonsuza dek beklemesin
+    const res = await fetch(path, body === undefined ? { signal } : {
+      signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
@@ -156,8 +175,44 @@ async function api(path, body) {
     }
     return data ?? { ok: false, error: "Sunucudan geçersiz cevap geldi." };
   } catch (e) {
-    return { ok: false, error: `Sunucuya ulaşılamadı: ${e.message || e}` };
+    return { ok: false, error: e?.name === "TimeoutError" ? "Sunucu 20 saniyede cevap vermedi." : `Sunucuya ulaşılamadı: ${e.message || e}` };
   }
+}
+
+// ---------------------------------------------------------------- araç sonuçlarını panele hazırlama
+// Ajanın araçları ve hazır cevaplar aynı biçimi kullanır.
+function queryResult(r) {
+  const meta = `${nf.format(r.row_count)} satır${r.truncated ? " (sınırda kesildi)" : ""} · ${r.elapsed_ms} ms`;
+  return { columns: r.columns, rows: r.rows, chart: r.chart, sql: prettySql(r.sql), meta };
+}
+
+const BOYUT_AD = { kategori: "Kategori", sehir: "Şehir", odeme_turu: "Ödeme türü", kargo_firmasi: "Kargo firması", marka: "Marka" };
+function trendResult(r, dimension) {
+  const boyut = r.en_belirgin_kirilim?.boyut;
+  if (!boyut) return null;
+  const a = periodLabel(r.donem_a.baslangic, r.donem_a.bitis);
+  const b = periodLabel(r.donem_b.baslangic, r.donem_b.bitis);
+  // Dönemler farklı uzunluktaysa (23 gün / 7 gün) toplamlar yanıltır: günlük ortalamaları karşılaştır
+  const gunluk = r.gunluk_degisim_yuzde != null;
+  const degisim = gunluk ? r.gunluk_degisim_yuzde : r.degisim_yuzde;
+  const ek = gunluk ? ", günlük ort." : "";
+  const once = `Önce (${a}${ek})`, sonra = `Sonra (${b}${ek})`;
+  const yuvarla = (v) => Math.round(v * 100) / 100;
+  const rows = (r.kirilimlar[boyut] || []).map((k) => {
+    if (!gunluk) return [k.grup, k.donem_a, k.donem_b, k.degisim_yuzde];
+    const x = k.donem_a / r.donem_a.gun_sayisi, y = k.donem_b / r.donem_b.gun_sayisi;
+    return [k.grup, yuvarla(x), yuvarla(y), x ? yuvarla(((y - x) / x) * 100) : null];
+  });
+  const ad = BOYUT_AD[boyut] || boyut;
+  return {
+    columns: [ad, once, sonra, "Değişim %"],
+    rows,
+    chart: { type: "bar", x: ad, y: [once, sonra] },
+    title: `${r.metrik_etiketi}: ${ad.toLocaleLowerCase("tr")} kırılımı`,
+    sql: `-- analyze_trend aracı (sabit şablonlu SQL)\nmetrik : ${r.metrik}\nönce   : ${r.donem_a.baslangic} – ${r.donem_a.bitis}\nsonra  : ${r.donem_b.baslangic} – ${r.donem_b.bitis}\nboyut  : ${dimension || "hepsi"}`,
+    meta: `Önce ${a} · Sonra ${b} · analyze_trend`,
+    summary: { value: pct(degisim), dir: degisim < 0 ? "down" : degisim > 0 ? "up" : "", label: `${gunluk ? "günlük ortalama değişimi" : "genel değişim"} · ${a} → ${b}` },
+  };
 }
 
 // ---------------------------------------------------------------- client tools
@@ -181,8 +236,7 @@ const clientTools = {
       last = null; // ajan hatayı okuyup sorguyu düzeltir
       return JSON.stringify(r);
     }
-    const meta = `${nf.format(r.row_count)} satır${r.truncated ? " (sınırda kesildi)" : ""} · ${r.elapsed_ms} ms`;
-    last = { columns: r.columns, rows: r.rows, chart: r.chart, sql: prettySql(r.sql), meta };
+    last = queryResult(r);
     if (r.rows.length === 1 && r.rows[0].some((v) => typeof v === "number")) {
       headline = { columns: r.columns, rows: r.rows, at: Date.now() };
     }
@@ -203,23 +257,7 @@ const clientTools = {
       last = null;
       return JSON.stringify(r);
     }
-    const genel = pct(r.degisim_yuzde);
-    // En belirgin boyutun kırılımını grafiğe hazırla
-    const boyut = r.en_belirgin_kirilim?.boyut;
-    if (!boyut) { last = null; return JSON.stringify(r); }
-    const a = periodLabel(r.donem_a.baslangic, r.donem_a.bitis);
-    const b = periodLabel(r.donem_b.baslangic, r.donem_b.bitis);
-    const rows = (r.kirilimlar[boyut] || []).map((k) => [k.grup, k.donem_a, k.donem_b, k.degisim_yuzde]);
-    const BOYUT_AD = { kategori: "Kategori", sehir: "Şehir", odeme_turu: "Ödeme türü", kargo_firmasi: "Kargo firması", marka: "Marka" };
-    last = {
-      columns: [BOYUT_AD[boyut] || boyut, `Önce (${a})`, `Sonra (${b})`, "Değişim %"],
-      rows,
-      chart: { type: "bar", x: BOYUT_AD[boyut] || boyut, y: [`Önce (${a})`, `Sonra (${b})`] },
-      title: `${r.metrik_etiketi}: ${(BOYUT_AD[boyut] || boyut).toLocaleLowerCase("tr")} kırılımı`,
-      sql: `-- analyze_trend aracı (sabit şablonlu SQL)\nmetrik : ${r.metrik}\nönce   : ${r.donem_a.baslangic} – ${r.donem_a.bitis}\nsonra  : ${r.donem_b.baslangic} – ${r.donem_b.bitis}\nboyut  : ${params.dimension || "hepsi"}`,
-      meta: `Önce ${a} · Sonra ${b} · analyze_trend`,
-      summary: { value: genel, dir: r.degisim_yuzde < 0 ? "down" : r.degisim_yuzde > 0 ? "up" : "", label: `genel değişim · ${a} → ${b}` },
-    };
+    last = trendResult(r, params.dimension);
     return JSON.stringify(r);
   },
 
@@ -228,6 +266,10 @@ const clientTools = {
     const spec = { ...last.chart };
     if (chart_type && chart_type !== "auto") spec.type = chart_type;
     if (x && last.columns.includes(x)) spec.x = x;
+    // Çok satırlı sonucu tek büyük sayı olarak göstermek yalnızca ilk satırı gösterir; öneriye dön
+    if (spec.type === "kpi" && last.rows.length > 1) spec.type = last.chart.type === "kpi" ? "table" : last.chart.type;
+    // Seri kolonu olan sonuçta (ay, kategori, ciro) çubuklar üst üste biner; çizgi kullan
+    if (spec.type === "bar" && spec.series) spec.type = "line";
     if (y) {
       const ys = (Array.isArray(y) ? y : String(y).split(",")).map((s) => s.trim()).filter((c) => last.columns.includes(c));
       if (ys.length) spec.y = ys;
@@ -332,16 +374,32 @@ function openResult(snap, { auto = false } = {}) {
   ui.sqlBox.firstElementChild.textContent = snap.data.sql || "";
   renderTable(snap.data);
   setView("chart");
-  ui.chart.innerHTML = "";
+  clearChart();
   // Panel yerleşip boyut alınca çiz ki Plotly doğru genişliği kullansın
-  requestAnimationFrame(() => {
-    if (shown !== snap) return; // bu arada başka bir sonuç açıldı
-    try { renderChart(snap.spec, snap.data, snap.headline); } catch (e) { console.error(e); setView("table"); }
-  });
+  requestAnimationFrame(drawShown);
   if (!auto) {
     ui.chartTitle.focus({ preventScroll: true });
     if (narrow.matches) ui.panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
+}
+
+async function drawShown() {
+  const snap = shown;
+  if (!snap) return;
+  if (!window.Plotly && snap.spec.type !== "kpi" && snap.spec.type !== "table") {
+    ui.chart.innerHTML = `<p class="chart-wait">Grafik hazırlanıyor…</p>`;
+    try { await loadPlotly(); } catch (e) { console.error(e); }
+    if (shown !== snap) return; // bu arada başka bir sonuç açıldı
+  }
+  try { renderChart(snap.spec, snap.data, snap.headline); } catch (e) { console.error(e); setView("table"); }
+  ui.pngBtn.hidden = !ui.chart.querySelector(".js-plotly-plot");
+}
+
+// Plotly pencere boyutu dinleyicisi bırakır; eski grafiği düzgün kapat ki sonuçlar biriktikçe sayfa ağırlaşmasın
+function clearChart() {
+  const eski = ui.chart.querySelector(".js-plotly-plot");
+  if (eski && window.Plotly) Plotly.purge(eski);
+  ui.chart.innerHTML = "";
 }
 
 // Yalnızca dar ekranda: sohbetin içindeki paneli kapat
@@ -374,13 +432,74 @@ ui.copySql.addEventListener("click", async () => {
   setTimeout(() => { ui.copySql.textContent = "Sorguyu kopyala"; }, 1500);
 });
 
+// ---------------------------------------------------------------- indirme
+function download(blob, ad) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = ad;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const fileName = (title, uzanti) => `verses-${title.toLocaleLowerCase("tr").replace(/[^a-z0-9çğıöşü]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "sonuc"}.${uzanti}`;
+
+// Türkçe Excel'in doğrudan açabildiği biçim: noktalı virgül ayraç, ondalık virgül, BOM
+function toCsv({ columns, rows }) {
+  const hucre = (v) => {
+    if (v == null) return "";
+    if (typeof v === "number") return String(v).replace(".", ",");
+    const s = /^[=+\-@\t\r]/.test(v) ? `'${v}` : String(v); // formül gibi başlayan metin Excel'de çalışmasın
+    return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return "\ufeff" + [columns, ...rows].map((r) => r.map(hucre).join(";")).join("\r\n");
+}
+ui.csvBtn.addEventListener("click", () => {
+  if (shown) download(new Blob([toCsv(shown.data)], { type: "text/csv;charset=utf-8" }), fileName(shown.title, "csv"));
+});
+ui.pngBtn.addEventListener("click", async () => {
+  const plot = ui.chart.querySelector(".js-plotly-plot"), snap = shown;
+  if (!plot || !snap) return;
+  try {
+    const url = await Plotly.toImage({
+      data: plot.data,
+      layout: {
+        ...plot.layout, paper_bgcolor: cssVar("--surface"), margin: { t: 80, r: 32, b: 40, l: 32 },
+        title: { text: esc(snap.title), x: 0.03, xanchor: "left", font: { size: 20, color: cssVar("--ink") } },
+        showlegend: plot.data.length > 1, legend: { orientation: "h", y: -0.15 },
+      },
+    }, { format: "png", width: 1200, height: 675, scale: 2 });
+    download(await (await fetch(url)).blob(), fileName(snap.title, "png"));
+  } catch (e) { console.error(e); addMsg("tool err", "Grafik indirilemedi."); }
+});
+
 // ---------------------------------------------------------------- ekranlar
+let landingY = 0; // girişe dönünce kullanıcı kaldığı yerden devam etsin
 function showScreen(name) {
+  if (name === "chat" && !ui.landing.hidden) landingY = window.scrollY;
   document.body.dataset.screen = name;
   ui.landing.hidden = name !== "landing";
   ui.chat.hidden = name !== "chat";
-  window.scrollTo(0, 0);
+  window.scrollTo({ top: name === "landing" ? landingY : 0, behavior: "instant" });
+  if (name === "chat") loadPlotly().catch(() => {}); // ilk grafik beklemesin
 }
+
+// Tarayıcının geri tuşu siteden çıkmak yerine girişe döndürür
+const CHAT_HASH = "#sohbet";
+function openChat() {
+  if (!ui.chat.hidden) return;
+  window.history.pushState({ chat: true }, "", CHAT_HASH);
+  showScreen("chat");
+}
+async function leaveChat() {
+  showScreen("landing");
+  await endConversation();
+  setVoiceUi(false);
+  setStatus("Bağlı değil");
+}
+window.addEventListener("popstate", () => {
+  const chat = location.hash === CHAT_HASH;
+  if (chat === !ui.chat.hidden) return; // sayfa içi bağlantı (#ornekler)
+  if (chat) showScreen("chat"); else leaveChat();
+});
 
 // ---------------------------------------------------------------- görselleştirme
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -395,7 +514,7 @@ function headlineHtml(h) {
 function renderChart(spec, data, head = null) {
   const { columns, rows } = data;
   const col = (name) => columns.indexOf(name);
-  ui.chart.innerHTML = "";
+  clearChart();
   if (!rows.length) { ui.chart.innerHTML = `<div class="kpi"><div class="big"><span>Bu sorgu sonuç döndürmedi.</span></div></div>`; return; }
 
   if (spec.type === "kpi") {
@@ -424,7 +543,9 @@ function renderChart(spec, data, head = null) {
   const xs = rows.map((r) => r[col(spec.x)]);
   const timeAxis = xs.every((v) => isMonth(v) || isDay(v));
   // Çok noktalı zaman ekseninde kısa etiket (Oca 26), az noktada tam (Oca 2026)
-  const xLabel = (v) => (!timeAxis ? v : new Set(xs).size > 8 ? shortDate(v) : dateLabel(v));
+  const cokNokta = new Set(xs).size > 8, tekYil = new Set(xs.map((v) => String(v).slice(0, 4))).size === 1;
+  const xLabel = (v) => (!timeAxis ? v : !cokNokta ? dateLabel(v)
+    : isDay(v) && tekYil ? dateLabel(v).slice(0, -5) : shortDate(v)); // aynı yılın günleri: "24 Kas"
   // Uzun kategori adları ya da çok sayıda kategori: yatay çubuk daha okunur
   const horizontal = spec.type === "bar" && !timeAxis &&
     (xs.length > 8 || xs.some((v) => String(v).length > 12));
@@ -541,10 +662,22 @@ function setView(v) {
   ui.chart.hidden = v !== "chart";
   ui.table.hidden = v !== "table";
   ui.sqlView.hidden = v !== "sql";
-  document.querySelectorAll(".tab").forEach((t) => t.setAttribute("aria-selected", String(t.dataset.view === v)));
+  document.querySelectorAll(".tab").forEach((t) => {
+    t.setAttribute("aria-selected", String(t.dataset.view === v));
+    t.tabIndex = t.dataset.view === v ? 0 : -1;
+  });
   if (v === "chart" && window.Plotly && ui.chart.querySelector(".js-plotly-plot")) Plotly.Plots.resize(ui.chart.querySelector(".js-plotly-plot"));
 }
 document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.view)));
+// Sekmeler arasında ok tuşlarıyla gezinme
+document.querySelector(".seg").addEventListener("keydown", (e) => {
+  const yon = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!yon) return;
+  const tabs = [...document.querySelectorAll(".tab")];
+  const t = tabs[(tabs.indexOf(document.activeElement) + yon + tabs.length) % tabs.length];
+  setView(t.dataset.view);
+  t.focus();
+});
 setView("chart");
 
 // ---------------------------------------------------------------- oturum
@@ -572,6 +705,38 @@ function remember(who, text) {
   if (history.length > 12) history.shift();
 }
 
+// Ajandan cevap beklenen yazılı soru. Oturum koparsa ya da cevap gecikirse kullanıcı sessizce bekletilmez.
+let waiting = null; // { text, at, timer }
+const WAIT_MS = 45000;
+function armWaiting() {
+  clearTimeout(waiting.timer);
+  waiting.timer = setTimeout(() => {
+    const soru = waiting?.text;
+    clearWaiting();
+    setStage(voiceMode ? "listening" : "idle");
+    agentNotice("Cevap beklenenden uzun sürdü.", soru);
+  }, WAIT_MS);
+}
+function clearWaiting() {
+  if (waiting) clearTimeout(waiting.timer);
+  waiting = null;
+}
+
+const KOTA = /quota|credit|payment|insufficient/i;
+function agentReason(m) {
+  const t = errText(m);
+  return KOTA.test(t) ? "ElevenLabs kullanım hakkı dolmuş görünüyor." : `Ajana ulaşılamadı: ${t}`;
+}
+
+// Ajan cevap veremediğinde: ne olduğunu söyle, tekrar deneme ve ajansız çalışan sorular sun
+async function agentNotice(text, soru = "") {
+  const gen = chatGen;
+  addMsg("tool err", text);
+  const r = await api("/api/hazir", { soru });
+  if (gen !== chatGen) return;
+  addSuggestions(r.oneriler || (r.ok ? [r.soru] : []), "Bu sorular ajan olmadan da çalışır", soru);
+}
+
 async function openSession(textOnly) {
   const gen = sessionGen;
   const mine = () => gen === sessionGen;
@@ -581,7 +746,7 @@ async function openSession(textOnly) {
   if (!s.ok) throw new Error(s.error);
   const auth = s.signed_url ? { signedUrl: s.signed_url } : { agentId: s.agent_id };
   const gecmis = history.slice(); // bu oturumdan önceki konuşma
-  let conv;
+  let conv, kopus = null, sonHata = "", ilkMesaj = true;
   try {
     conv = await Conversation.startSession({
     ...auth,
@@ -592,20 +757,35 @@ async function openSession(textOnly) {
       setStatus(textOnly ? "Bağlı · yazılı" : "Bağlı · sesli", "connected");
       if (stage === "idle") setStage("idle");
     },
-    onDisconnect: () => {
+    onDisconnect: (d) => {
       if (!mine()) return; // eski oturumun geç gelen kapanışı
+      const soru = waiting?.text, hata = d?.reason === "error";
+      clearWaiting();
       sessionGen++;
-      conversation = null; setVoiceUi(false); setStatus("Bağlı değil"); setStage("idle");
+      conversation = null; setVoiceUi(false); setStatus("Bağlı değil");
+      const sebep = sonHata || d?.message || "bağlantı kapandı";
+      if (!conv) { kopus = sebep; return; } // bağlanırken koptu: aşağıda hata olarak fırlatılır
+      if (hata || soru) agentNotice(agentReason(sebep), soru);
     },
-    onError: (m) => { if (!mine()) return; setStatus("Hata", "error"); addMsg("tool err", `Hata: ${errText(m)}`); },
+    onError: (m) => {
+      if (!mine()) return;
+      sonHata = errText(m);
+      // Hatanın ardından bağlantı genellikle kopar ve mesajı orada yazarız; kopmadıysa burada göster
+      setTimeout(() => { if (mine()) { setStatus("Hata", "error"); addMsg("tool err", `Hata: ${errText(m)}`); } }, 1200);
+    },
     onMessage: ({ message, role, source }) => {
       if (!mine()) return;
       const who = (role || source) === "user" ? "user" : "ai";
       remember(who, message);
       const el = addMsg(who, message);
       if (who === "ai") lastAi = el;
-      if (who === "user") setStage("thinking");
-      else if (!voiceMode) setStage("idle"); // sesli modda konuşma bitince onModeChange dinlemeye döndürür
+      if (who === "user") { setStage("thinking"); return; }
+      // Oturum açılır açılmaz gelen karşılama mesajı sorunun cevabı değildir; beklemeye devam et
+      const karsilama = ilkMesaj && waiting && Date.now() - waiting.at < 1500;
+      ilkMesaj = false;
+      if (karsilama) return;
+      clearWaiting();
+      if (!voiceMode) setStage("idle"); // sesli modda konuşma bitince onModeChange dinlemeye döndürür
     },
     // Kullanıcı ajanın sözünü keserse ElevenLabs konuşmayı durdurur; bunu mesajın yanında göster
     onInterruption: () => {
@@ -624,8 +804,9 @@ async function openSession(textOnly) {
     throw new Error(errText(e) + (s.warning ? ` (${s.warning})` : ""));
   }
   if (!mine()) {
-    // Bağlanırken kullanıcı vazgeçti (ör. ana sayfaya döndü): oturumu açık bırakma
+    // Bağlanırken kullanıcı vazgeçti (ör. ana sayfaya döndü) ya da bağlantı koptu: oturumu açık bırakma
     try { await conv.endSession(); } catch { /* zaten kapalı */ }
+    if (kopus) throw new Error(kopus);
     throw new SessionCancelled();
   }
   conversation = conv;
@@ -640,6 +821,7 @@ async function openSession(textOnly) {
 
 async function endConversation() {
   sessionGen++; // bağlanmakta olan oturum da iptal sayılır
+  clearWaiting();
   const c = conversation;
   conversation = null;
   if (c) { try { await c.endSession(); } catch { /* zaten kapalı */ } }
@@ -647,6 +829,7 @@ async function endConversation() {
 
 function setVoiceUi(on) {
   voiceMode = on;
+  if (on && !waveOn) { waveOn = true; requestAnimationFrame(drawWave); }
   ui.mic.classList.toggle("live", on);
   ui.mic.setAttribute("aria-pressed", String(on));
   ui.mic.setAttribute("aria-label", on ? "Sesli konuşmayı bitir" : "Sesli konuşmayı başlat");
@@ -660,6 +843,7 @@ async function toggleVoice() {
   try {
     if (voiceMode) { await endConversation(); setVoiceUi(false); setStatus("Bağlı değil"); return; }
     if (starting) await starting.catch(() => {});
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: "InsecureContext" });
     // Önce mikrofon iznini al: izin yoksa açık yazılı oturum boşuna kapanmasın.
     // Akışı hemen kapat; SDK kendi akışını açar, bizimki açık kalırsa tarayıcı mikrofonu kullanımda gösterir.
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -669,46 +853,114 @@ async function toggleVoice() {
     setVoiceUi(true);
   } catch (e) {
     if (e instanceof SessionCancelled) return;
-    setStatus("Hata", "error");
     const izin = {
       NotAllowedError: "Mikrofon izni verilmedi. Adres çubuğundan izin verebilir ya da yazarak sorabilirsin.",
       NotFoundError: "Mikrofon bulunamadı. Bir mikrofon bağlayabilir ya da yazarak sorabilirsin.",
       NotReadableError: "Mikrofon başka bir uygulama tarafından kullanılıyor.",
+      InsecureContext: "Tarayıcı mikrofonu yalnızca https ya da localhost adresinde açar. Yazarak sorabilirsin.",
     }[e?.name];
-    addMsg("tool err", izin || `Mikrofon veya bağlantı hatası: ${errText(e)}`);
+    setStatus(izin ? "Bağlı değil" : "Ajan bağlı değil", izin ? "idle" : "error");
+    if (izin) addMsg("tool err", izin); else agentNotice(agentReason(e));
   } finally {
     toggling = false;
   }
 }
 
 ui.mic.addEventListener("click", toggleVoice);
-ui.startVoice.addEventListener("click", () => { showScreen("chat"); toggleVoice(); });
-ui.startText.addEventListener("click", () => { showScreen("chat"); ui.input.focus(); });
+ui.startVoice.addEventListener("click", () => { openChat(); toggleVoice(); });
+ui.startText.addEventListener("click", () => { openChat(); ui.input.focus(); });
 document.querySelectorAll(".ask").forEach((b) => b.addEventListener("click", () => {
-  showScreen("chat");
+  openChat();
   sendText(b.textContent);
 }));
-ui.home.addEventListener("click", async () => {
-  await endConversation();
-  setVoiceUi(false);
-  setStatus("Bağlı değil");
-  showScreen("landing");
+ui.home.addEventListener("click", () => {
+  if (window.history.state?.chat) { window.history.back(); return; } // popstate girişi açar
+  window.history.replaceState(null, "", location.pathname);
+  leaveChat();
 });
 
-async function sendText(text) {
+// Yeni sohbet: konuşma, sonuçlar ve ajanın bağlamı sıfırlanır
+let chatGen = 0;
+const HINT_HTML = ui.transcript.innerHTML;
+ui.newChat.addEventListener("click", async () => {
+  chatGen++;
+  if (ui.panel.parentElement !== ui.panelHome) ui.panelHome.append(ui.panel);
+  results.length = 0; history.length = 0;
+  last = shown = headline = lastAi = null; lastQuestion = "";
+  clearChart();
+  ui.panelBody.hidden = true; ui.panelEmpty.hidden = false;
+  ui.transcript.innerHTML = HINT_HTML;
+  ui.newChat.hidden = true;
+  ui.input.value = ""; ui.input.focus();
+  await endConversation();
+  setVoiceUi(false); setStatus("Bağlı değil");
+});
+
+async function sendText(text, { retry = false } = {}) {
   text = text.trim();
   if (!text) return;
+  const gen = chatGen;
+  if (retry) lastQuestion = text;
+  else addMsg("user", text); // bağlantıyı beklemeden göster; hata olursa kullanıcı sorusunu kaybetmesin
+  // Ajan bağlı değilken örnek sorular doğrudan veritabanından cevaplanır: anında açılır, kredi harcamaz
+  if (!conversation && !starting) {
+    const r = await api("/api/hazir", { soru: text });
+    if (gen !== chatGen) return;
+    if (r.ok) { showReady(r); return; }
+  }
   try {
+    setStage("thinking");
     const conv = conversation || await start(true);
-    addMsg("user", text); // yazılan mesaj sesli modda da transkripte düşmez, kendimiz ekleriz
+    if (gen !== chatGen) return;
     remember("user", text);
+    clearWaiting();
+    waiting = { text, at: Date.now(), timer: 0 };
+    armWaiting();
     conv.sendUserMessage(text);
     setStage("thinking");
   } catch (e) {
-    if (e instanceof SessionCancelled) return;
-    setStatus("Hata", "error");
-    addMsg("tool err", `Bağlantı hatası: ${errText(e)}`);
+    if (e instanceof SessionCancelled || gen !== chatGen) return;
+    clearWaiting();
+    setStage("idle");
+    setStatus("Ajan bağlı değil", "error");
+    agentNotice(agentReason(e), text);
   }
+}
+
+// ---------------------------------------------------------------- hazır cevaplar
+function showReady(r) {
+  remember("user", r.soru); remember("ai", r.cevap); // sonra ajana geçilirse bağlamı bilsin
+  addMsg("ai", r.cevap);
+  last = r.trend ? trendResult(r.trend, "kategori") : queryResult(r.sonuc);
+  headline = null;
+  if (last) {
+    const snap = { data: last, spec: { ...last.chart }, title: r.baslik, q: lastQuestion };
+    if (r.toplam) snap.headline = { columns: r.toplam.columns, rows: r.toplam.rows };
+    addResult(snap);
+  }
+  addSuggestions(r.devam, "Şunları da sorabilirsin");
+}
+
+function addSuggestions(sorular, baslik, tekrar = "") {
+  ui.transcript.querySelector(".suggests")?.remove();
+  if (!sorular?.length && !tekrar) return;
+  const el = document.createElement("div");
+  el.className = "suggests";
+  const ekle = (metin, sinif, f) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = sinif; b.textContent = metin;
+    b.addEventListener("click", f);
+    el.append(b);
+  };
+  if (tekrar) ekle("Tekrar dene", "suggest retry", () => { el.remove(); sendText(tekrar, { retry: true }); });
+  if (sorular?.length) {
+    const p = document.createElement("p");
+    p.textContent = baslik;
+    el.append(p);
+    for (const s of sorular) ekle(s, "suggest", () => sendText(s));
+  }
+  ui.transcript.append(el);
+  scrollToEnd();
 }
 
 ui.form.addEventListener("submit", (e) => {
@@ -725,6 +977,7 @@ ui.transcript.addEventListener("click", (e) => {
 // Sesli modda düğmenin içindeki beş çubuk mikrofon (dinlerken) ya da ajanın sesi (konuşurken) ile oynar.
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let level = 0;
+let waveOn = false; // döngü yalnızca sesli modda çalışır
 function volume() {
   if (!conversation || !voiceMode) return 0;
   try {
@@ -732,6 +985,7 @@ function volume() {
   } catch { return 0; }
 }
 function drawWave(t) {
+  if (!voiceMode) { waveOn = false; return; }
   level += (Math.min(1, volume() * 2.4) - level) * 0.25;
   if (voiceMode && ui.wave.offsetParent) {
     const ctx = ui.wave.getContext("2d"), W = ui.wave.width, H = ui.wave.height;
@@ -750,7 +1004,6 @@ function drawWave(t) {
   }
   requestAnimationFrame(drawWave);
 }
-requestAnimationFrame(drawWave);
 setStage("idle");
 
 // ---------------------------------------------------------------- giriş: canlı veriden aylık ciro
@@ -758,9 +1011,11 @@ const HERO_SQL = `SELECT substr(siparis_tarihi, 1, 7) AS ay, ROUND(SUM(toplam_tu
 FROM siparisler WHERE durum != 'İptal Edildi' GROUP BY 1 ORDER BY 1`;
 
 let heroRows = null;
+let heroW = 0;
 function drawHero(rows, animate = true) {
   heroRows = rows;
   const box = ui.heroBars;
+  if (!box.clientWidth) { heroW = 0; return; } // sayfa gizli: görününce ResizeObserver çizer
   // SVG'yi kutunun gerçek piksel boyutunda çiz: ölçekleme yazıları esnetmesin
   const W = Math.max(280, box.clientWidth), H = Math.max(180, box.clientHeight), top = 34, bottom = 40, n = rows.length;
   const max = Math.max(...rows.map((r) => r[1])) || 1;
@@ -816,7 +1071,6 @@ async function loadLanding() {
 }
 loadLanding();
 // Pencere boyutu değişince giriş grafiğini yeni genişlikte yeniden çiz (animasyonsuz)
-let heroW = 0;
 new ResizeObserver(([e]) => {
   const w = Math.round(e.contentRect.width);
   if (heroRows && w && w !== heroW) { heroW = w; drawHero(heroRows, false); }
@@ -829,13 +1083,13 @@ function setTheme(t) {
   try { localStorage.setItem("verses-tema", t); } catch {}
   document.querySelectorAll(".theme-toggle").forEach((b) => b.setAttribute("aria-label", t === "dark" ? "Açık temaya geç" : "Koyu temaya geç"));
   if (heroRows) drawHero(heroRows, false);
-  if (shown && !ui.chart.hidden) {
-    try { renderChart(shown.spec, shown.data, shown.headline); } catch (e) { console.error(e); }
-  }
+  if (shown && !ui.chart.hidden) drawShown();
 }
 document.querySelectorAll(".theme-toggle").forEach((b) => b.addEventListener("click", () =>
   setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark")));
 setTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+
+if (location.hash === CHAT_HASH) showScreen("chat"); // sayfa sohbetteyken yenilendi
 
 // Test ve değerlendirme betikleri için
 window.voicebi = { clientTools, sendText, get last() { return last; } };

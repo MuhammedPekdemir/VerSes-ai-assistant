@@ -14,7 +14,6 @@
   <link rel="preload" href="vendor/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="vendor/fonts/ibm-plex-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
-  <script src="vendor/plotly-2.35.2.min.js" defer></script>
 </head>
 <body data-screen="landing" data-stage="idle">
 
@@ -102,7 +101,7 @@
       <section id="ornekler" class="asks" aria-labelledby="asks-title">
         <div class="section-head">
           <h2 id="asks-title">Neler sorabilirsin?</h2>
-          <p>Bir soruya tıkla, VerSes hemen cevaplasın. Kendi sorunu da sorabilirsin; veriler Ocak 2025 ile Ekim 2026 arasını kapsıyor.</p>
+          <p>Bir soruya tıkla, cevabı ve grafiği hemen açılsın; mikrofon gerekmez. Kendi sorunu da sorabilirsin. Veriler Ocak 2025 ile Ekim 2026 arasını kapsıyor.</p>
         </div>
         <div class="ask-groups">
           <div class="ask-group">
@@ -153,6 +152,7 @@
     <header class="app-head">
       <button id="home" class="wordmark" type="button" aria-label="Giriş sayfasına dön">VerSes</button>
       <div class="conn">
+        <button id="new-chat" class="btn btn-quiet btn-sm" type="button" hidden>Yeni sohbet</button>
         <span class="conn-by">ElevenLabs Agents</span>
         <span id="status" class="status" data-state="idle" role="status">Bağlı değil</span>
         <button class="theme-toggle" type="button" aria-label="Açık temaya geç" title="Temayı değiştir">
@@ -250,6 +250,10 @@
               </div>
               <footer class="card-foot">
                 <p id="sql-meta" class="meta"></p>
+                <div class="card-actions">
+                  <button id="dl-png" class="link-btn" type="button" hidden>PNG indir</button>
+                  <button id="dl-csv" class="link-btn" type="button">CSV indir</button>
+                </div>
               </footer>
             </article>
           </div>

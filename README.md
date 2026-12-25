@@ -15,8 +15,8 @@ Ses tarafı tamamen [ElevenLabs Agents](https://elevenlabs.io/agents) üzerinde 
 |---|---|
 | ![Giriş sayfası: canlı aylık ciro grafiği](docs/ekran/giris.png) | ![Açık temada analiz ekranı](docs/ekran/analiz-acik.png) |
 
-- **Giriş sayfası:** Aylık ciro grafiği, veritabanından canlı çizilir. Örnek sorulara tıklayınca VerSes hemen cevaplar.
-- **Analiz ekranı:** Solda sohbet, sağda sonuç paneli. Her cevabın grafiği, tablosu ve çalışan SQL sorgusu ayrı sekmelerde görünür. Önceki sonuçlara üstteki listeden dönülebilir.
+- **Giriş sayfası:** Aylık ciro grafiği, veritabanından canlı çizilir. Örnek sorular tıklanınca anında açılır (bkz. Hazır cevaplar).
+- **Analiz ekranı:** Solda sohbet, sağda sonuç paneli. Her cevabın grafiği, tablosu ve çalışan SQL sorgusu ayrı sekmelerde görünür. Önceki sonuçlara üstteki oklarla dönülebilir. Grafik PNG, tablo CSV olarak indirilebilir; "Yeni sohbet" ekranı temizler.
 - **Tema:** Site koyu temayla açılır. Sağ üstteki düğmeyle açık temaya geçilir; seçim tarayıcıda hatırlanır ve grafikler yeni renklerle yeniden çizilir.
 
 ## Demo
@@ -43,13 +43,17 @@ Mikrofon ──► ElevenLabs Agent ──────────────�
 - **analyze_trend:** İki dönemi karşılaştırır, değişimi en çok açıklayan kategori, şehir, ödeme türü, kargo firması ya da markayı bulur. SQL'i sabit şablonlardan üretilir.
 - **show_chart:** Son sonucu sağ paneldeki grafik, tablo ve sorgu görünümlerinde açar.
 
+### Hazır cevaplar (ajansız çalışır)
+
+Sitedeki örnek sorular, ajan bağlı değilken ElevenLabs'e gitmeden doğrudan veritabanından cevaplanır (`backend/hazir.py`). Anında açılırlar, kredi harcamazlar ve ajan kapalıyken de çalışırlar. Metindeki sayılar her seferinde sorgudan hesaplanır. Yalnızca birebir tanınan sorular bu yoldan cevaplanır; diğer sorular ajana gider. Ajana ulaşılamazsa ya da kullanım hakkı dolmuşsa kullanıcı sebebini, "Tekrar dene" düğmesini ve çalışan soruları görür.
+
 ### SQL güvenliği
 
 Ajanın yazdığı SQL üç katmanda korunur (`backend/sql_guard.py`):
 
 1. **Statik kontrol (sqlglot):** Yalnızca tek bir `SELECT` / `WITH ... SELECT` ifadesine izin verilir. Yazma işlemleri, `PRAGMA`, `ATTACH` ve tehlikeli fonksiyonlar reddedilir.
 2. **Bağlantı:** SQLite salt-okunur modda açılır. Ayrıca bir authorizer, okuma dışındaki her işlemi reddeder.
-3. **Kaynak sınırı:** Sonuç en fazla 500 satırla sınırlanır, 5 saniyeyi aşan sorgu kesilir.
+3. **Kaynak sınırı:** Sonuç en fazla 500 satırla sınırlanır, 5 saniyeyi aşan sorgu kesilir. Tek bir hücre 200 KB'ı geçemez (Python 3.11 ve üstünde).
 
 Hatalı sorguda araç okunur bir hata mesajı döner, ajan da sorgusunu düzeltip tekrar dener.
 
@@ -87,7 +91,7 @@ Ajanın sistem talimatı `agent/prompt.md`, ayarları `agent/config.json` dosyas
 python -m pytest -q
 ```
 
-Testler SQL güvenliğini, araçları, gömülü olayların bulunmasını ve değerlendirme puanlamasını kapsar.
+Testler SQL güvenliğini, araçları, hazır cevapları, gömülü olayların bulunmasını ve değerlendirme puanlamasını kapsar.
 
 ## Değerlendirme
 
@@ -96,9 +100,10 @@ Testler SQL güvenliğini, araçları, gömülü olayların bulunmasını ve de�
 ```bash
 python -m eval.run_eval              # tüm sorular
 python -m eval.run_eval --ids 4 15   # belirli sorular
+python -m eval.run_eval --devam      # yarıda kalanı sürdür
 ```
 
-Sonuçlar `eval/SONUCLAR.md` dosyasına yazılır.
+Üst üste üç bağlantı hatasında (ör. kredi bitince) betik durur; `--devam` hatalı soruları yeniden sorar. Sonuçlar `eval/SONUCLAR.md` dosyasına yazılır.
 
 ### Sonuçlar
 
@@ -109,7 +114,7 @@ Tam değerlendirme sonuçları yakında eklenecek.
 
 ```
 agent/      ElevenLabs ajanının talimatı ve ayarları
-backend/    FastAPI, araçlar, SQL güvenliği, grafik önerisi
+backend/    FastAPI, araçlar, hazır cevaplar, SQL güvenliği, grafik önerisi
 data/       Veri üreteci ve veri seti açıklaması
 docs/       README ekran görüntüleri
 eval/       Değerlendirme soruları, betiği ve puanlama
